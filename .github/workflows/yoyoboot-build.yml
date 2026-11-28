@@ -262,6 +262,8 @@ jobs:
       ALIYUN_PASSWORD: ${{ needs.validate-request.outputs.build_intent == 'image' && secrets.ALIYUN_PASSWORD || '' }}
 
   notify:
+    permissions:
+      actions: read
     needs: [validate-request, quality-plan, image-scope, quality-gate, admin-delivery, docs-delivery]
     if: ${{ always() && needs.validate-request.result == 'success' }}
     uses: ./.github/workflows/yoyoboot-notify.yml
@@ -271,6 +273,7 @@ jobs:
       build-intent: ${{ needs.validate-request.outputs.build_intent }}
       build-target: ${{ needs.validate-request.outputs.build_target }}
       build-mode: ${{ needs.validate-request.outputs.build_mode }}
+      source-run-id: ${{ needs.validate-request.outputs.source_run_id }}
       results-json: ${{ toJSON(needs) }}
     secrets:
       PRIVATE_SOURCE_REPOSITORY: ${{ secrets.PRIVATE_SOURCE_REPOSITORY }}

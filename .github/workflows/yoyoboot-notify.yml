@@ -18,6 +18,9 @@ on:
       build-mode:
         type: string
         default: unknown
+      source-run-id:
+        type: string
+        default: ''
       results-json:
         type: string
         required: true
@@ -31,7 +34,8 @@ on:
       BUILD_NOTIFY_SECRET:
         required: false
 
-permissions: {}
+permissions:
+  actions: read
 
 jobs:
   notify:
@@ -91,6 +95,10 @@ jobs:
           merge-multiple: true
       - name: Notify DingTalk or Feishu
         continue-on-error: true
+        env:
+          NOTIFY_ACTIONS_TOKEN: ${{ github.token }}
+          NOTIFY_SOURCE_TOKEN: ${{ secrets.PRIVATE_SOURCE_PAT }}
+          NOTIFY_SOURCE_RUN_ID: ${{ inputs.source-run-id }}
         shell: pwsh
         working-directory: source
         run: |
@@ -135,6 +143,7 @@ jobs:
               EventId = "$env:GITHUB_REPOSITORY/$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:BUILD_INTENT"
             }
           }
+          if ($command.Parameters.ContainsKey('SourceRunId')) { $notificationOptions.SourceRunId=$env:NOTIFY_SOURCE_RUN_ID }
           ./scripts/public-build-runner/notifications/Send-YoyoBootBuildNotification.ps1 `
             -Provider "$env:BUILD_NOTIFY_PROVIDER" `
             -WebhookUrl "$env:BUILD_NOTIFY_WEBHOOK" `
