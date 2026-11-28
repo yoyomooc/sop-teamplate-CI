@@ -15,6 +15,9 @@ on:
       build-target:
         type: string
         default: auto
+      build-mode:
+        type: string
+        default: unknown
       results-json:
         type: string
         required: true
@@ -41,6 +44,9 @@ jobs:
       BUILD_INTENT: ${{ inputs.build-intent }}
       BUILD_TARGET: ${{ inputs.build-target }}
       RESULTS_JSON: ${{ inputs.results-json }}
+      BUILD_MODE: ${{ inputs.build-mode }}
+      BUILD_NOTIFY_FORMAT: ${{ vars.BUILD_NOTIFY_FORMAT }}
+      BUILD_NOTIFY_NO_OP: ${{ vars.BUILD_NOTIFY_NO_OP }}
       BUILD_NOTIFY_PROVIDER: ${{ vars.BUILD_NOTIFY_PROVIDER }}
       BUILD_NOTIFY_WEBHOOK: ${{ secrets.BUILD_NOTIFY_WEBHOOK }}
       BUILD_NOTIFY_SECRET: ${{ secrets.BUILD_NOTIFY_SECRET }}
@@ -54,20 +60,30 @@ jobs:
           path: source
           fetch-depth: 1
           persist-credentials: false
+      - name: Download image scope evidence
+        if: ${{ inputs.build-intent == 'image' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          name: yoyoboot-image-scope-${{ env.SOURCE_SHA }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/yoyoboot-notification-scope
       - name: Download Admin notification evidence
         if: ${{ fromJSON(inputs.results-json)['admin-delivery'].outputs['has-primary'] == 'true' }}
+        continue-on-error: true
         uses: actions/download-artifact@v5
         with:
           name: yoyoboot-image-summary-${{ env.SOURCE_SHA }}-${{ github.run_id }}
           path: ${{ runner.temp }}/yoyoboot-notification-primary/admin
       - name: Download Docs notification evidence
         if: ${{ fromJSON(inputs.results-json)['docs-delivery'].outputs['build-result'] == 'success' }}
+        continue-on-error: true
         uses: actions/download-artifact@v5
         with:
           name: yoyoboot-image-yoyoboot-docs-${{ env.SOURCE_SHA }}-${{ github.run_id }}
           path: ${{ runner.temp }}/yoyoboot-notification-primary/docs
       - name: Download submission validation evidence
         if: ${{ inputs.build-intent == 'ci' && inputs.build-target != 'docs' }}
+        continue-on-error: true
         uses: actions/download-artifact@v5
         with:
           pattern: yoyoboot-quality*-${{ env.SOURCE_SHA }}-${{ github.run_id }}
@@ -85,11 +101,12 @@ jobs:
             if ($output -and $outputs[$output]) {
               return [string] $outputs[$output]
             }
-            return [string] ($result['result'] ?? 'skipped')
+            if ($output -and $result['result'] -eq 'success') { return 'unknown' }
+            return [string] ($result['result'] ?? 'unknown')
           }
           $docsOnly = $env:BUILD_INTENT -eq 'ci' -and $env:BUILD_TARGET -eq 'docs'
           $scopeJob = if ($docsOnly) { 'validate-request' } elseif ($env:BUILD_INTENT -eq 'ci') { 'quality-plan' } else { 'image-scope' }
-          $scope = $results[$scopeJob].outputs ?? @{}
+          $scope = ($results[$scopeJob] ?? @{})['outputs'] ?? @{}
           $qualityResult = Get-DeliveryResult 'quality-gate'
           $scopeFile = "$env:RUNNER_TEMP/yoyoboot-notification-quality/quality-scope.json"
           if ($env:BUILD_INTENT -eq 'ci' -and (Test-Path $scopeFile)) {
@@ -97,7 +114,27 @@ jobs:
             if ($scopeEvidence.source.headSha -cne $env:SOURCE_SHA) { throw 'Notification scope source mismatch.' }
             if ($qualityResult -eq 'skipped' -and $scopeEvidence.state -eq 'not_required') { $qualityResult = 'not_required' }
           }
-          $admin = $results['admin-delivery'].outputs ?? @{}
+          $admin = ($results['admin-delivery'] ?? @{})['outputs'] ?? @{}
+          $docsJob = Get-DeliveryResult 'docs-delivery'
+          $adminJob = Get-DeliveryResult 'admin-delivery'
+          $docsSelected = $docsOnly -or $scope.has_docs -eq 'true' -or ($env:BUILD_INTENT -eq 'image' -and ($env:BUILD_TARGET -in @('docs','all') -or $docsJob -in @('success','failure','cancelled')))
+          $scopeConfirmed = (Get-DeliveryResult $scopeJob) -eq 'success' -and $scope.Contains('components_json') -and $scope.has_docs -in @('true','false') -and $scope.has_images -in @('true','false')
+          # Old source revisions keep their original call surface; all new options are capability-checked.
+          $notificationOptions = @{}
+          $command = Get-Command ./scripts/public-build-runner/notifications/Send-YoyoBootBuildNotification.ps1
+          if ($command.Parameters.ContainsKey('ScopeConfirmed')) {
+            $notificationOptions = @{
+              BuildTarget = $env:BUILD_TARGET
+              AdminJobResult = $adminJob
+              DocsJobResult = $docsJob
+              ScopeConfirmed = $scopeConfirmed
+              ImageScopePath = "$env:RUNNER_TEMP/yoyoboot-notification-scope/image-scope.json"
+              Trigger = if ($env:BUILD_MODE -eq 'auto') { 'auto' } elseif ($env:BUILD_MODE -in @('validate','publish')) { 'manual' } else { 'unknown' }
+              NotifyNoOp = $env:BUILD_NOTIFY_NO_OP -eq 'true'
+              Format = if ($env:BUILD_NOTIFY_FORMAT -eq 'text') { 'text' } else { 'auto' }
+              EventId = "$env:GITHUB_REPOSITORY/$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT/$env:BUILD_INTENT"
+            }
+          }
           ./scripts/public-build-runner/notifications/Send-YoyoBootBuildNotification.ps1 `
             -Provider "$env:BUILD_NOTIFY_PROVIDER" `
             -WebhookUrl "$env:BUILD_NOTIFY_WEBHOOK" `
@@ -115,8 +152,8 @@ jobs:
             -DocsResult (Get-DeliveryResult 'docs-delivery' 'build-result') `
             -DocsValidationResult (Get-DeliveryResult 'docs-delivery' 'validation-result') `
             -DocsMirrorResult (Get-DeliveryResult 'docs-delivery' 'mirror-result') `
-            -DocsSelected:($docsOnly -or $scope.has_docs -eq 'true') `
+            -DocsSelected:$docsSelected `
             -PrimaryManifestsDirectory "$env:RUNNER_TEMP/yoyoboot-notification-primary" `
             -ComponentResultsJson ([string] ($admin['component-results-json'] ?? '{}')) `
             -MirrorResult (Get-DeliveryResult 'admin-delivery' 'mirror-result') `
-            -WorkflowUrl '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+            -WorkflowUrl '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' @notificationOptions

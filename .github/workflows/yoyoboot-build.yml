@@ -22,6 +22,7 @@ jobs:
       source_run_id: ${{ steps.validate.outputs.source_run_id }}
       build_intent: ${{ steps.validate.outputs.build_intent }}
       build_target: ${{ steps.validate.outputs.build_target }}
+      build_mode: ${{ steps.validate.outputs.build_mode }}
     steps:
       - name: Validate signed request
         id: validate
@@ -113,6 +114,7 @@ jobs:
             echo "source_run_id=$SOURCE_RUN_ID"
             echo "build_intent=$BUILD_INTENT"
             echo "build_target=$BUILD_TARGET"
+            echo "build_mode=$BUILD_MODE"
           } >> "$GITHUB_OUTPUT"
 
   quality-plan:
@@ -268,6 +270,7 @@ jobs:
       source-sha: ${{ needs.validate-request.outputs.source_sha }}
       build-intent: ${{ needs.validate-request.outputs.build_intent }}
       build-target: ${{ needs.validate-request.outputs.build_target }}
+      build-mode: ${{ needs.validate-request.outputs.build_mode }}
       results-json: ${{ toJSON(needs) }}
     secrets:
       PRIVATE_SOURCE_REPOSITORY: ${{ secrets.PRIVATE_SOURCE_REPOSITORY }}
